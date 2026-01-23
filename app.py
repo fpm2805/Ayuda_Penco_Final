@@ -20,6 +20,32 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
+# --- VALIDADOR DE RUT (MÓDULO 11) ---
+def validar_rut_chileno(rut_limpio):
+    # Recibe RUT limpio (sin puntos ni guion), ej: "12345678K"
+    try:
+        if len(rut_limpio) < 2: return False
+        cuerpo = rut_limpio[:-1]
+        dv = rut_limpio[-1].upper()
+        
+        # Validar que el cuerpo sean solo números
+        if not cuerpo.isdigit(): return False
+        
+        # Algoritmo Módulo 11
+        suma = 0
+        multiplo = 2
+        for c in reversed(cuerpo):
+            suma += int(c) * multiplo
+            multiplo += 1
+            if multiplo == 8: multiplo = 2
+            
+        res = 11 - (suma % 11)
+        dvr = 'K' if res == 10 else '0' if res == 11 else str(res)
+        
+        return dv == dvr
+    except:
+        return False
+
 # --- GESTIÓN DE SESIÓN (LOGIN) ---
 if 'rol' not in st.session_state:
     st.session_state['rol'] = None
@@ -58,8 +84,12 @@ if st.session_state['rol'] is None:
             # Lista estandarizada de centros
             centro_func = st.selectbox("Centro de Acopio", [
                 "Liceo Pencopolitano", 
-                "Gimnasio Municipal", 
+                "Gimnasio Municipal Penco",
+                "Gimnasio Municipal Lirquen",
+                "Escuela Italia",
+                "Escuela Isla de Pascua", 
                 "Escuela Penco", 
+                "Bomberos Lirquén",
                 "Sede Social Lirquén",
                 "Otro"
             ])
@@ -138,155 +168,196 @@ def limpiar_rut(rut):
 if rut_input_raw:
     rut_limpio = limpiar_rut(rut_input_raw)
     
-    # 1. BUSCAR DATOS
-    try:
-        response = supabase.table("beneficiarios").select("*").eq("rut", rut_limpio).execute()
-        datos_persona = response.data
-    except Exception as e:
-        st.error("Error de conexión.")
-        st.stop()
-
-    if len(datos_persona) > 0:
-        p = datos_persona[0]
-        
-        # --- NUEVA VISTA COMPACTA DE DATOS ---
-        with st.container(border=True):
-            c1, c2, c3, c4 = st.columns([1.5, 3, 2, 1])
-            c1.markdown(f"**RUT:** {p['rut']}")
-            c2.markdown(f"**Nombre:** {p['nombre']}")
-            c3.markdown(f"**Dirección:** {p['direccion']}")
-            c4.markdown(f"**Fam:** {p['cant_familia']}")
-            
-            if not p['afectado']:
-                st.warning("⚠️ RUT NO FIGURA EN LISTA FIBE/OFICIAL")
-
-        # --- VALIDACIÓN CRUZADA DE DIRECCIÓN ---
-        try:
-            vecinos = supabase.table("beneficiarios").select("rut, nombre").eq("direccion", p['direccion']).execute()
-            lista_ruts_casa = [v['rut'] for v in vecinos.data]
-            
-            if lista_ruts_casa:
-                entregas_casa = supabase.table("entregas").select("*").in_("rut_beneficiario", lista_ruts_casa).execute()
-                df_casa = pd.DataFrame(entregas_casa.data)
-                
-                if not df_casa.empty:
-                    df_casa['fecha_entrega'] = pd.to_datetime(df_casa['fecha_entrega']).dt.tz_convert(chile_time)
-                    hoy = datetime.now(chile_time).date()
-                    entregas_hoy_casa = df_casa[df_casa['fecha_entrega'].dt.date == hoy]
-                    
-                    if not entregas_hoy_casa.empty:
-                        st.error(f"🛑 ALERTA DE DIRECCIÓN: En '{p['direccion']}' ya se entregó ayuda HOY.")
-                        st.dataframe(
-                            entregas_hoy_casa[['rut_beneficiario', 'item', 'centro_acopio', 'fecha_entrega']],
-                            hide_index=True,
-                            column_config={
-                                "rut_beneficiario": "RUT que retiró",
-                                "fecha_entrega": st.column_config.DatetimeColumn("Hora", format="HH:mm")
-                            }
-                        )
-        except Exception as e:
-            pass 
-
+    # --- [NUEVO] VALIDACIÓN MATEMÁTICA DEL RUT ---
+    es_rut_valido = validar_rut_chileno(rut_limpio)
+    
+    if not es_rut_valido:
+        st.error("⚠️ RUT INVÁLIDO: El dígito verificador no coincide matemáticamente. Verifique si escribió bien el número.")
     else:
-        # --- REGISTRO DE NUEVO (SOLO FUNCIONARIOS) ---
-        st.warning(f"RUT {rut_limpio} no encontrado.")
-        
-        if st.session_state['rol'] == 'funcionario':
-            with st.form("form_nuevo"):
-                st.markdown("**Registrar Nueva Ficha**")
-                c1, c2 = st.columns(2)
-                new_nombre = c1.text_input("Nombre")
-                new_rut = c2.text_input("RUT", value=rut_limpio, disabled=True)
-                c3, c4, c5 = st.columns([2, 2, 1])
-                new_direccion = c3.text_input("Dirección")
-                new_sector = c4.text_input("Sector")
-                new_fam = c5.number_input("Familia", 1, 15, 1)
+        # 1. BUSCAR DATOS
+        try:
+            response = supabase.table("beneficiarios").select("*").eq("rut", rut_limpio).execute()
+            datos_persona = response.data
+        except Exception as e:
+            st.error("Error de conexión.")
+            st.stop()
+
+        if len(datos_persona) > 0:
+            p = datos_persona[0]
+            
+            # --- NUEVA VISTA COMPACTA DE DATOS ---
+            with st.container(border=True):
+                c1, c2, c3, c4 = st.columns([1.5, 3, 2, 1])
+                c1.markdown(f"**RUT:** {p['rut']}")
+                c2.markdown(f"**Nombre:** {p['nombre']}")
+                c3.markdown(f"**Dirección:** {p['direccion']}")
+                c4.markdown(f"**Fam:** {p['cant_familia']}")
                 
-                if st.form_submit_button("💾 Guardar", type="primary"):
-                    if new_nombre and new_direccion:
-                        datos = {
-                            "rut": rut_limpio, "nombre": new_nombre, 
-                            "direccion": new_direccion, "sector": new_sector,
-                            "cant_familia": new_fam, "afectado": True,
-                            "fecha_registro": datetime.now(chile_time).isoformat()
-                        }
-                        supabase.table("beneficiarios").insert(datos).execute()
-                        st.rerun()
-        else:
-            st.info("🔒 Solo los funcionarios pueden registrar nuevas personas. Contacte al encargado.")
+                if not p['afectado']:
+                    st.warning("⚠️ RUT NO FIGURA EN LISTA OFICIAL DE DAMNIFICADOS.")
 
-    # --- HISTORIAL Y ENTREGA ---
-    if len(datos_persona) > 0:
-        
-        # Cargar historial
-        historial = supabase.table("entregas").select("*").eq("rut_beneficiario", rut_limpio).order("fecha_entrega", desc=True).execute()
-        df = pd.DataFrame(historial.data)
-
-        st.markdown("---")
-        
-        # SI ES FUNCIONARIO VE EL FORMULARIO, SI ES VISITA SOLO VE HISTORIAL
-        if st.session_state['rol'] == 'funcionario':
-            c_historial, c_form = st.columns([3, 2])
-        else:
-            c_historial = st.container() # Ocupa todo el ancho si es visita
-            c_form = None
-
-        with c_historial:
-            st.write("📋 **Historial Personal**")
-            if not df.empty:
-                df['fecha_entrega'] = pd.to_datetime(df['fecha_entrega']).dt.tz_convert(chile_time)
-                st.dataframe(
-                    df[['fecha_entrega', 'item', 'cantidad', 'centro_acopio', 'usuario_responsable']],
-                    use_container_width=True, hide_index=True, height=250,
-                    column_config={
-                        "fecha_entrega": st.column_config.DatetimeColumn("Fecha/Hora", format="DD-MM HH:mm"),
-                        "item": "Ayuda",
-                        "cantidad": st.column_config.NumberColumn("Cant", width="small"),
-                        "centro_acopio": "Centro",
-                        "usuario_responsable": "Funcionario"
-                    }
-                )
-            else:
-                st.info("Sin retiros anteriores.")
-
-        # SOLO MOSTRAMOS EL FORMULARIO DE ENTREGA A FUNCIONARIOS
-        if st.session_state['rol'] == 'funcionario':
-            with c_form:
-                st.write("📦 **Entregar Ayuda**")
-                with st.container(border=True):
-                    items_db = supabase.table("catalogo_ayuda").select("nombre_item").execute()
-                    lista = [i['nombre_item'] for i in items_db.data] + ["➕ OTRO..."]
+            # --- VALIDACIÓN CRUZADA DE DIRECCIÓN ---
+            try:
+                vecinos = supabase.table("beneficiarios").select("rut, nombre").eq("direccion", p['direccion']).execute()
+                lista_ruts_casa = [v['rut'] for v in vecinos.data]
+                
+                if lista_ruts_casa:
+                    # Obtenemos entregas (incluyendo el campo 'anulado' si existe)
+                    entregas_casa = supabase.table("entregas").select("*").in_("rut_beneficiario", lista_ruts_casa).execute()
+                    df_casa = pd.DataFrame(entregas_casa.data)
                     
-                    sel_item = st.selectbox("Item", lista, label_visibility="collapsed")
-                    nuevo_txt = ""
-                    if sel_item == "➕ OTRO...":
-                        nuevo_txt = st.text_input("Nombre nuevo prod.")
-                    
-                    c_cant, c_btn = st.columns([1, 2])
-                    cant = c_cant.number_input("Cant", 1, 10, 1, label_visibility="collapsed")
-                    
-                    if c_btn.button("CONFIRMAR ENTREGA", type="primary", use_container_width=True):
-                        final_item = nuevo_txt.strip().title() if sel_item.startswith("➕") else sel_item
+                    if not df_casa.empty:
+                        # [NUEVO] Filtrar anulados para no levantar falsas alertas
+                        if 'anulado' in df_casa.columns:
+                            df_casa = df_casa[df_casa['anulado'] != True]
+
+                        df_casa['fecha_entrega'] = pd.to_datetime(df_casa['fecha_entrega']).dt.tz_convert(chile_time)
+                        hoy = datetime.now(chile_time).date()
+                        entregas_hoy_casa = df_casa[df_casa['fecha_entrega'].dt.date == hoy]
                         
-                        if sel_item.startswith("➕") and not final_item:
-                            st.error("Escriba nombre.")
-                        else:
-                            if sel_item.startswith("➕"):
-                                try: supabase.table("catalogo_ayuda").insert({"nombre_item": final_item}).execute()
-                                except: pass
+                        if not entregas_hoy_casa.empty:
+                            st.error(f"🛑 ALERTA DE DIRECCIÓN: En '{p['direccion']}' ya se entregó ayuda HOY.")
+                            st.dataframe(
+                                entregas_hoy_casa[['rut_beneficiario', 'item', 'centro_acopio', 'fecha_entrega']],
+                                hide_index=True,
+                                column_config={
+                                    "rut_beneficiario": "RUT que retiró",
+                                    "fecha_entrega": st.column_config.DatetimeColumn("Hora", format="HH:mm")
+                                }
+                            )
+            except Exception as e:
+                pass 
 
-                            datos_entrega = {
-                                "rut_beneficiario": rut_limpio,
-                                "item": final_item,
-                                "cantidad": cant,
-                                "centro_acopio": centro_actual, # Toma el dato automático del Login
-                                "usuario_responsable": usuario_actual, # Toma el dato automático del Login
-                                "fecha_entrega": datetime.now(chile_time).isoformat()
+        else:
+            # --- REGISTRO DE NUEVO (SOLO FUNCIONARIOS) ---
+            st.warning(f"RUT {rut_limpio} no encontrado.")
+            
+            if st.session_state['rol'] == 'funcionario':
+                with st.form("form_nuevo"):
+                    st.markdown("**Registrar Nueva Ficha**")
+                    c1, c2 = st.columns(2)
+                    new_nombre = c1.text_input("Nombre")
+                    new_rut = c2.text_input("RUT", value=rut_limpio, disabled=True)
+                    c3, c4, c5 = st.columns([2, 2, 1])
+                    new_direccion = c3.text_input("Dirección")
+                    new_sector = c4.text_input("Sector")
+                    new_fam = c5.number_input("Familia", 1, 15, 1)
+                    
+                    if st.form_submit_button("💾 Guardar", type="primary"):
+                        if new_nombre and new_direccion:
+                            datos = {
+                                "rut": rut_limpio, "nombre": new_nombre, 
+                                "direccion": new_direccion, "sector": new_sector,
+                                "cant_familia": new_fam, "afectado": True,
+                                "fecha_registro": datetime.now(chile_time).isoformat()
                             }
-                            supabase.table("entregas").insert(datos_entrega).execute()
-                            st.toast(f"✅ Entregado: {final_item}")
-                            time.sleep(1)
+                            supabase.table("beneficiarios").insert(datos).execute()
                             st.rerun()
+            else:
+                st.info("🔒 Solo los funcionarios pueden registrar nuevas personas. Contacte al encargado.")
+
+        # --- HISTORIAL Y ENTREGA ---
+        if len(datos_persona) > 0:
+            
+            # Cargar historial (incluyendo columna anulado)
+            historial = supabase.table("entregas").select("*").eq("rut_beneficiario", rut_limpio).order("fecha_entrega", desc=True).execute()
+            df = pd.DataFrame(historial.data)
+
+            st.markdown("---")
+            
+            # SI ES FUNCIONARIO VE EL FORMULARIO, SI ES VISITA SOLO VE HISTORIAL
+            if st.session_state['rol'] == 'funcionario':
+                c_historial, c_form = st.columns([3, 2])
+            else:
+                c_historial = st.container() # Ocupa todo el ancho si es visita
+                c_form = None
+
+            with c_historial:
+                st.write("📋 **Historial Personal**")
+                
+                if not df.empty:
+                    # Normalizar columna anulado si no existe
+                    if 'anulado' not in df.columns:
+                        df['anulado'] = False
+                    df['anulado'] = df['anulado'].fillna(False)
+
+                    # [NUEVO] Lógica Visual: Marcar como (ANULADA) en el texto para transparencia
+                    df.loc[df['anulado'] == True, 'item'] = df.loc[df['anulado'] == True, 'item'].astype(str) + " (🚫 ANULADA)"
+                    
+                    df['fecha_entrega'] = pd.to_datetime(df['fecha_entrega']).dt.tz_convert(chile_time)
+                    
+                    st.dataframe(
+                        df[['fecha_entrega', 'item', 'cantidad', 'centro_acopio', 'usuario_responsable']],
+                        use_container_width=True, hide_index=True, height=250,
+                        column_config={
+                            "fecha_entrega": st.column_config.DatetimeColumn("Fecha/Hora", format="DD-MM HH:mm"),
+                            "item": "Ayuda",
+                            "cantidad": st.column_config.NumberColumn("Cant", width="small"),
+                            "centro_acopio": "Centro",
+                            "usuario_responsable": "Funcionario"
+                        }
+                    )
+                    
+                    # [NUEVO] BOTÓN DE ANULACIÓN (Solo Funcionarios y solo para items activos)
+                    if st.session_state['rol'] == 'funcionario':
+                        # Filtramos solo las que NO están anuladas para poder anularlas
+                        df_activas = df[df['anulado'] == False]
+                        if not df_activas.empty:
+                            with st.expander("🗑️ Gestionar / Anular Últimas Entregas"):
+                                st.caption("Si hubo un error, puede anular la entrega aquí. Quedará el registro tachado.")
+                                for index, row in df_activas.head(5).iterrows():
+                                    col_txt, col_btn_del = st.columns([3, 1])
+                                    fecha_fmt = row['fecha_entrega'].strftime("%H:%M")
+                                    col_txt.text(f"{fecha_fmt} - {row['item']} ({row['cantidad']})")
+                                    if col_btn_del.button("ANULAR", key=f"del_{row['id']}"):
+                                        # Lógica de borrado lógico
+                                        supabase.table("entregas").update({"anulado": True}).eq("id", row['id']).execute()
+                                        st.toast(f"Entrega anulada correctamente.")
+                                        time.sleep(1)
+                                        st.rerun()
+
+                else:
+                    st.info("Sin retiros anteriores.")
+
+            # SOLO MOSTRAMOS EL FORMULARIO DE ENTREGA A FUNCIONARIOS
+            if st.session_state['rol'] == 'funcionario':
+                with c_form:
+                    st.write("📦 **Entregar Ayuda**")
+                    with st.container(border=True):
+                        items_db = supabase.table("catalogo_ayuda").select("nombre_item").execute()
+                        lista = [i['nombre_item'] for i in items_db.data] + ["➕ OTRO..."]
+                        
+                        sel_item = st.selectbox("Item", lista, label_visibility="collapsed")
+                        nuevo_txt = ""
+                        if sel_item == "➕ OTRO...":
+                            nuevo_txt = st.text_input("Nombre nuevo prod.")
+                        
+                        c_cant, c_btn = st.columns([1, 2])
+                        cant = c_cant.number_input("Cant", 1, 10, 1, label_visibility="collapsed")
+                        
+                        if c_btn.button("CONFIRMAR ENTREGA", type="primary", use_container_width=True):
+                            final_item = nuevo_txt.strip().title() if sel_item.startswith("➕") else sel_item
+                            
+                            if sel_item.startswith("➕") and not final_item:
+                                st.error("Escriba nombre.")
+                            else:
+                                if sel_item.startswith("➕"):
+                                    try: supabase.table("catalogo_ayuda").insert({"nombre_item": final_item}).execute()
+                                    except: pass
+
+                                datos_entrega = {
+                                    "rut_beneficiario": rut_limpio,
+                                    "item": final_item,
+                                    "cantidad": cant,
+                                    "centro_acopio": centro_actual, # Toma el dato automático del Login
+                                    "usuario_responsable": usuario_actual, # Toma el dato automático del Login
+                                    "fecha_entrega": datetime.now(chile_time).isoformat(),
+                                    "anulado": False # Por defecto nace activa
+                                }
+                                supabase.table("entregas").insert(datos_entrega).execute()
+                                st.toast(f"✅ Entregado: {final_item}")
+                                time.sleep(1)
+                                st.rerun()
 
 # --- SECCIÓN DE ESTADÍSTICAS (SOLO ADMINISTRADORES) ---
 # Solo visible si es funcionario (las visitas no ven esto)
@@ -301,6 +372,10 @@ if st.session_state['rol'] == 'funcionario':
             df_global = pd.DataFrame(datos_globales.data)
             
             if not df_global.empty:
+                # [NUEVO] Filtramos las anuladas para que no ensucien la estadística
+                if 'anulado' in df_global.columns:
+                    df_global = df_global[df_global['anulado'] != True]
+                    
                 df_global['fecha_entrega'] = pd.to_datetime(df_global['fecha_entrega']).dt.tz_convert(chile_time)
                 
                 st.subheader("📍 Entregas por Centro de Acopio")
